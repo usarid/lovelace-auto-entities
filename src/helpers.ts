@@ -38,8 +38,12 @@ const cache = (window as any).autoEntities_cache;
 const RETRY_MIN_MS = 5000;
 const RETRY_MAX_MS = 60000;
 const watched = new WeakSet<Promise<any>>();
-const retryAt: Record<string, number> = {};
+// The failed promise and when it may be retried, per registry. Only that promise is
+// discarded, so a fetch another copy of this script already retried is left alone.
+const failed: Record<string, { promise: Promise<any>; retryAt: number }> = {};
 const retryDelay: Record<string, number> = {};
+// Monotonic, so a tablet's clock being set back can't delay the retry.
+const now = () => performance.now();
 
 function watch(key: string, promise: Promise<any>) {
   if (watched.has(promise)) return;
@@ -54,15 +58,16 @@ function watch(key: string, promise: Promise<any>) {
         ? Math.min(retryDelay[key] * 2, RETRY_MAX_MS)
         : RETRY_MIN_MS;
       retryDelay[key] = delay;
-      retryAt[key] = Date.now() + delay;
+      failed[key] = { promise, retryAt: now() + delay };
     }
   );
 }
 
 function getRegistry(hass, key: string, type: string) {
-  if (cache[key] && retryAt[key] && Date.now() >= retryAt[key]) {
-    cache[key] = undefined;
-    retryAt[key] = 0;
+  const f = failed[key];
+  if (f && (cache[key] !== f.promise || now() >= f.retryAt)) {
+    if (cache[key] === f.promise) cache[key] = undefined;
+    delete failed[key];
   }
   cache[key] = cache[key] ?? hass.callWS({ type });
   watch(key, cache[key]);
