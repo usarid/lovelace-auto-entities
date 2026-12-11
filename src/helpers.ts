@@ -28,30 +28,61 @@ export const compare_deep = (a: any, b: any) => {
 
 (window as any).autoEntities_cache = (window as any).autoEntities_cache ?? {};
 const cache = (window as any).autoEntities_cache;
+
+// Each registry is fetched once per page and shared by every card. A fetch can
+// fail, e.g. with "Connection lost" when the websocket drops while it is in
+// flight. A failed fetch is kept only until a retry time (5 s, doubling up to
+// 60 s while fetches keep failing), so the cards recover once the connection
+// is back, without a page reload and without more than one fetch per registry
+// at a time.
+const RETRY_MIN_MS = 5000;
+const RETRY_MAX_MS = 60000;
+const watched = new WeakSet<Promise<any>>();
+const retryAt: Record<string, number> = {};
+const retryDelay: Record<string, number> = {};
+
+function watch(key: string, promise: Promise<any>) {
+  if (watched.has(promise)) return;
+  watched.add(promise);
+  promise.then(
+    () => {
+      if (cache[key] === promise) retryDelay[key] = 0;
+    },
+    () => {
+      if (cache[key] !== promise) return;
+      const delay = retryDelay[key]
+        ? Math.min(retryDelay[key] * 2, RETRY_MAX_MS)
+        : RETRY_MIN_MS;
+      retryDelay[key] = delay;
+      retryAt[key] = Date.now() + delay;
+    }
+  );
+}
+
+function getRegistry(hass, key: string, type: string) {
+  if (cache[key] && retryAt[key] && Date.now() >= retryAt[key]) {
+    cache[key] = undefined;
+    retryAt[key] = 0;
+  }
+  cache[key] = cache[key] ?? hass.callWS({ type });
+  watch(key, cache[key]);
+  return cache[key];
+}
+
 export function getAreas(hass) {
-  cache.areas =
-    cache.areas ?? hass.callWS({ type: "config/area_registry/list" });
-  return cache.areas;
+  return getRegistry(hass, "areas", "config/area_registry/list");
 }
 export function getFloors(hass) {
-  cache.floors =
-    cache.floors ?? hass.callWS({ type: "config/floor_registry/list" });
-  return cache.floors;
+  return getRegistry(hass, "floors", "config/floor_registry/list");
 }
 export function getDevices(hass) {
-  cache.devices =
-    cache.devices ?? hass.callWS({ type: "config/device_registry/list" });
-  return cache.devices;
+  return getRegistry(hass, "devices", "config/device_registry/list");
 }
 export function getEntities(hass) {
-  cache.entities =
-    cache.entities ?? hass.callWS({ type: "config/entity_registry/list" });
-  return cache.entities;
+  return getRegistry(hass, "entities", "config/entity_registry/list");
 }
 export function getLabels(hass) {
-  cache.labels =
-    cache.labels ?? hass.callWS({ type: "config/label_registry/list" });
-  return cache.labels;
+  return getRegistry(hass, "labels", "config/label_registry/list");
 }
 
 // Debugging helper
